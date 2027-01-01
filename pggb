@@ -595,6 +595,35 @@ EOT
 #-------------------------------------------------------------------------------
 echo -e "\nRunning pggb\n" >> "$log_file"
 
+# Select the wfmash CLI flags from its help: the version can be a bare commit hash (e.g. in docker builds)
+if [[ $input_paf == false ]]; then
+  wfmash_help=$(wfmash --help 2>&1)
+
+  # wfmash >= 0.24: -w is the window (segment) length and -s the sketch size, before it was the opposite
+  if [[ "$wfmash_help" == *--window-size* ]]; then
+    wfmash_segment_cmd="-w $segment_length"
+  else
+    wfmash_segment_cmd="-s $segment_length"
+  fi
+
+  # wfmash >= 0.22
+  if [[ "$wfmash_help" == *--filter-freq* ]]; then
+    wfmash_kmer_thres_cmd="-F $mash_kmer_thres"
+    wfmash_hg_filter_cmd="--hg-filter=1.0,$hg_filter_ani_diff,99.9"
+    wfmash_approx_map_cmd="--approx-mapping"
+  else
+    wfmash_kmer_thres_cmd="-H $mash_kmer_thres"
+    wfmash_hg_filter_cmd="--hg-filter-ani-diff $hg_filter_ani_diff"
+    wfmash_approx_map_cmd="--approx-map"
+  fi
+
+  # wfmash < 0.15
+  wfmash_invert_filtering_cmd=""
+  if [[ "$wfmash_help" == *--invert-filtering* ]]; then
+    wfmash_invert_filtering_cmd="--invert-filtering"
+  fi
+fi
+
 if [[ "$input_paf" == false ]]; then
   if [[ ! -s "$prefix_paf".alignments.$mapper.paf || $resume == false ]]; then
 
@@ -605,21 +634,21 @@ if [[ "$input_paf" == false ]]; then
       # For fewer than 50 sequences, run a single all-vs-all wfmash mapping
       echo "[pggb] Running single all-vs-all mapping for $num_sequences sequences" | tee -a "$log_file"
       ($timer -f "$fmt" wfmash \
-          -s $segment_length \
+          $wfmash_segment_cmd \
           -l $block_length \
           -p $map_pct_id \
           -n $n_mappings \
           $split_cmd \
           $sparse_map_cmd \
           -k $mash_kmer \
-          -H $mash_kmer_thres \
+          $wfmash_kmer_thres_cmd \
           $exclude_cmd \
           -t $threads \
           --tmp-base $temp_dir \
           $merge_cmd \
           "$input_fasta" \
-          --hg-filter-ani-diff $hg_filter_ani_diff \
-          --approx-map \
+          $wfmash_hg_filter_cmd \
+          $wfmash_approx_map_cmd \
           > "$prefix_mappings_paf".mappings.$mapper.paf) 2> >(tee -a "$log_file")
     else
       # For 50 or more sequences, use the existing prefix-based approach
@@ -633,14 +662,14 @@ if [[ "$input_paf" == false ]]; then
         if [[ ! -s "$prefix_mappings_paf".mappings.$mapper.$prefix.paf || $resume == false ]]; then
           echo "[pggb] Running mapping for prefix: $prefix" | tee -a "$log_file"
           ($timer -f "$fmt" wfmash \
-              -s $segment_length \
+              $wfmash_segment_cmd \
               -l $block_length \
               -p $map_pct_id \
               -n $n_mappings \
               $split_cmd \
               $sparse_map_cmd \
               -k $mash_kmer \
-              -H $mash_kmer_thres \
+              $wfmash_kmer_thres_cmd \
               $exclude_cmd \
               -t $threads \
               --tmp-base $temp_dir \
@@ -648,8 +677,8 @@ if [[ "$input_paf" == false ]]; then
               "$input_fasta" \
               -T "${prefix}#" \
               --lower-triangular \
-              --hg-filter-ani-diff $hg_filter_ani_diff \
-              --approx-map \
+              $wfmash_hg_filter_cmd \
+              $wfmash_approx_map_cmd \
               > "$prefix_mappings_paf".mappings.$mapper.$prefix.paf) 2> >(tee -a "$log_file")
         fi
       done
@@ -661,23 +690,29 @@ if [[ "$input_paf" == false ]]; then
 
     # Run alignment step using the merged mapping file
     ($timer -f "$fmt" wfmash \
-        -s $segment_length \
+        $wfmash_segment_cmd \
         -l $block_length \
         -p $map_pct_id \
         -n $n_mappings \
         $split_cmd \
         $sparse_map_cmd \
         -k $mash_kmer \
-        -H $mash_kmer_thres \
+        $wfmash_kmer_thres_cmd \
         $exclude_cmd \
         -t $threads \
         --tmp-base $temp_dir \
         $merge_cmd \
         "$input_fasta" \
         --lower-triangular \
-        --hg-filter-ani-diff $hg_filter_ani_diff \
-        -i "$prefix_mappings_paf".mappings.$mapper.paf --invert-filtering \
+        $wfmash_hg_filter_cmd \
+        -i "$prefix_mappings_paf".mappings.$mapper.paf $wfmash_invert_filtering_cmd \
         > "$prefix_paf".alignments.$mapper.paf) 2> >(tee -a "$log_file")
+  fi
+
+  # wfmash exits successfully also when it aligns nothing; wfmash >= 0.18 drops all mappings shorter than -l
+  num_unaligned=$(comm -23 <(pggb_seq_names | sort) <(cut -f 1,6 "$prefix_paf".alignments.$mapper.paf | tr '\t' '\n' | sort -u) | wc -l)
+  if [[ $num_unaligned -gt 0 ]]; then
+    echo "[pggb] warning: $num_unaligned of $(pggb_seq_names | wc -l) sequences have no alignments and will not be connected in the graph. If they are shorter than -l/--block-length ($block_length), try lowering it." | tee -a "$log_file" >&2
   fi
 fi
 
