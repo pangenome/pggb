@@ -380,14 +380,6 @@ if [[ $input_paf == false ]]; then
   mapper=wfmash
   mapper_version=$(wfmash --version 2>&1)
   mapper_letter='W'
-
-  # Detect wfmash version for CLI flag compatibility
-  wfmash_major=0
-  wfmash_minor=0
-  if [[ "$mapper_version" =~ v?([0-9]+)\.([0-9]+) ]]; then
-    wfmash_major=${BASH_REMATCH[1]}
-    wfmash_minor=${BASH_REMATCH[2]}
-  fi
 else
   mapper=external
   mapper_version=unknown
@@ -603,22 +595,31 @@ EOT
 #-------------------------------------------------------------------------------
 echo -e "\nRunning pggb\n" >> "$log_file"
 
-# Set wfmash CLI flags compatible with the installed wfmash version
+# Select the wfmash CLI flags from its help: the version can be a bare commit hash (e.g. in docker builds)
 if [[ $input_paf == false ]]; then
-  if (( wfmash_major > 0 || wfmash_minor >= 22 )); then
+  wfmash_help=$(wfmash --help 2>&1)
+
+  # wfmash >= 0.24: -w is the window (segment) length and -s the sketch size, before it was the opposite
+  if [[ "$wfmash_help" == *--window-size* ]]; then
     wfmash_segment_cmd="-w $segment_length"
+  else
+    wfmash_segment_cmd="-s $segment_length"
+  fi
+
+  # wfmash >= 0.22
+  if [[ "$wfmash_help" == *--filter-freq* ]]; then
     wfmash_kmer_thres_cmd="-F $mash_kmer_thres"
     wfmash_hg_filter_cmd="--hg-filter=1.0,$hg_filter_ani_diff,99.9"
     wfmash_approx_map_cmd="--approx-mapping"
   else
-    wfmash_segment_cmd="-s $segment_length"
     wfmash_kmer_thres_cmd="-H $mash_kmer_thres"
     wfmash_hg_filter_cmd="--hg-filter-ani-diff $hg_filter_ani_diff"
     wfmash_approx_map_cmd="--approx-map"
   fi
-  if (( wfmash_major > 0 || wfmash_minor >= 15 )); then
-    wfmash_invert_filtering_cmd=""
-  else
+
+  # wfmash < 0.15
+  wfmash_invert_filtering_cmd=""
+  if [[ "$wfmash_help" == *--invert-filtering* ]]; then
     wfmash_invert_filtering_cmd="--invert-filtering"
   fi
 fi
@@ -706,6 +707,12 @@ if [[ "$input_paf" == false ]]; then
         $wfmash_hg_filter_cmd \
         -i "$prefix_mappings_paf".mappings.$mapper.paf $wfmash_invert_filtering_cmd \
         > "$prefix_paf".alignments.$mapper.paf) 2> >(tee -a "$log_file")
+  fi
+
+  # wfmash exits successfully also when it aligns nothing; wfmash >= 0.18 drops all mappings shorter than -l
+  num_unaligned=$(comm -23 <(pggb_seq_names | sort) <(cut -f 1,6 "$prefix_paf".alignments.$mapper.paf | tr '\t' '\n' | sort -u) | wc -l)
+  if [[ $num_unaligned -gt 0 ]]; then
+    echo "[pggb] warning: $num_unaligned of $(pggb_seq_names | wc -l) sequences have no alignments and will not be connected in the graph. If they are shorter than -l/--block-length ($block_length), try lowering it." | tee -a "$log_file" >&2
   fi
 fi
 
