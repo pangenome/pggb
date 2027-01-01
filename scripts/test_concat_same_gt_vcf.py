@@ -123,6 +123,16 @@ class TestConcatSameGtVcf(unittest.TestCase):
         _, body = self._run(records, header=header)
         self.assertEqual(len(body), 2)
 
+    def test_info_keeps_only_shared_entries(self):
+        gt = ["0"] * 13 + ["1"]
+        records = [
+            _rec(100, "v1", "A", "AT", gt).replace("LV=0", "AC=1;AT=>1>3,>1>2>3;LV=0;LEN=1"),
+            _rec(101, "v2", "G", "GC", gt).replace("LV=0", "AC=1;AT=>3>5,>3>4>5;LV=0;LEN=1"),
+        ]
+        _, body = self._run(records)
+        self.assertEqual(len(body), 1)
+        self.assertEqual(body[0][7], "AC=1;LV=0")
+
     def test_cli_io_flags(self):
         script = os.path.join(SCRIPT_DIR, "concat_same_gt_vcf.py")
         gt = ["0"] * 13 + ["1"]

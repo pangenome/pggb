@@ -239,7 +239,8 @@ if [ "$show_help" == true ]; then
     echo "                                a path named HG002#1#ctg would be assigned to sample HG002 phase 1."
     echo "                                If LEN is specified and greater than 0, the VCFs are decomposed, filtering "
     echo "                                sites whose max allele length is greater than LEN. [default: off]"
-    echo "    --concat-same-gt            concatenate directly adjacent biallelic VCF records with identical GT vectors [default: off]"
+    echo "    --concat-same-gt            concatenate directly adjacent biallelic VCF records with identical GT vectors"
+    echo "                                (requires -V) [default: off]"
     echo "   [multiqc]"
     echo "    -m, --multiqc               generate MultiQC report of graphs' statistics and visualizations,"
     echo "                                automatically runs odgi stats [default: off]"
@@ -590,6 +591,7 @@ gfaffix:
 vg:
   version:            $(vg version | head -n 1 | cut -f 3 -d ' ')
   deconstruct:        $vcf_spec
+  concat-same-gt:     $concat_same_gt
 reporting:
   version:            v$(multiqc --version | cut -f 3 -d ' ')
   multiqc:            $multiqc
@@ -813,10 +815,6 @@ if [[ $vcf_spec != false ]]; then
           echo "[vg::deconstruct] making VCF with reference=$ref and delim=# xxxxxxxxxxxxx $s ------------ $pop_length"
           ( TEMPDIR=$(pwd) $timer -f "$fmt" vg deconstruct -P "$ref_prefix" \
                    -H "#" -e -a -t $threads "$prefix_smoothed_output".final.gfa >"$vcf" ) 2> >(tee -a "$log_file")
-          if [[ $concat_same_gt == true ]]; then
-            python3 "$(dirname "$0")/scripts/concat_same_gt_vcf.py" -i "$vcf" -o "$vcf".concat.tmp
-            mv "$vcf".concat.tmp "$vcf"
-          fi
           bcftools stats "$vcf" > "$vcf".stats
         fi
 
@@ -832,13 +830,20 @@ if [[ $vcf_spec != false ]]; then
             # The TYPE info sometimes is wrong/missing and there are variants without the ALT allele.
             bcftools sort -T "$temp_dir" "$vcf_decomposed_tmp" | bcftools annotate -x INFO/TYPE | awk '$5 != "."' > "$vcf_decomposed"
             rm "$vcf_decomposed_tmp" "$vcf".gz
-            if [[ $concat_same_gt == true ]]; then
-              python3 "$(dirname "$0")/scripts/concat_same_gt_vcf.py" -i "$vcf_decomposed" -o "$vcf_decomposed".concat.tmp
-              mv "$vcf_decomposed".concat.tmp "$vcf_decomposed"
-            fi
 
             bcftools stats "$vcf_decomposed" > "$vcf_decomposed".stats
           fi
+        fi
+
+        if [[ $concat_same_gt == true ]]; then
+          # After the decomposition: vcfbub needs the original records, to filter by allele length and to resolve nested sites
+          vcfs_to_concat=("$vcf")
+          [[ $pop_length -gt 0 ]] && vcfs_to_concat+=("$vcf_decomposed")
+          for f in "${vcfs_to_concat[@]}"; do
+            python3 "$SCRIPT_DIR"/scripts/concat_same_gt_vcf.py -i "$f" -o "$f".concat.tmp 2> >(tee -a "$log_file")
+            mv "$f".concat.tmp "$f"
+            bcftools stats "$f" > "$f".stats
+          done
         fi
     done
 fi

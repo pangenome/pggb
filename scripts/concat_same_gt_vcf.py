@@ -46,6 +46,13 @@ def _merge_ids(id_a: str, id_b: str) -> str:
     return ";".join(parts)
 
 
+def _merge_info(info_a: str, info_b: str) -> str:
+    """Keep the INFO entries shared by both records. LEN and AT describe a single record, so they are always dropped."""
+    entries_b = set(info_b.split(";"))
+    kept = [x for x in info_a.split(";") if x in entries_b and x.split("=")[0] not in ("LEN", "AT")]
+    return ";".join(kept) or "."
+
+
 def concat_vcf_lines(lines):
     """Yield header lines unchanged and merge adjacent identical-GT records."""
     pending_fields: Optional[List[str]] = None
@@ -100,6 +107,7 @@ def concat_vcf_lines(lines):
             pending_fields[2] = _merge_ids(pending_fields[2], fields[2])
             pending_fields[3] = pending_fields[3] + fields[3]
             pending_fields[4] = pending_fields[4] + fields[4]
+            pending_fields[7] = _merge_info(pending_fields[7], fields[7])
             continue
 
         flushed = flush()
@@ -131,14 +139,24 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     in_fh = sys.stdin if args.input == "-" else open(args.input, "r", encoding="utf-8")
     out_fh = sys.stdout if args.output == "-" else open(args.output, "w", encoding="utf-8")
+    num_in = num_out = 0
+
+    def count_records(lines):
+        nonlocal num_in
+        for line in lines:
+            num_in += not line.startswith("#")
+            yield line
+
     try:
-        for line in concat_vcf_lines(in_fh):
+        for line in concat_vcf_lines(count_records(in_fh)):
+            num_out += not line.startswith("#")
             out_fh.write(line)
     finally:
         if in_fh is not sys.stdin:
             in_fh.close()
         if out_fh is not sys.stdout:
             out_fh.close()
+    print(f"[concat_same_gt_vcf] {args.input}: {num_in} records in, {num_out} out", file=sys.stderr)
     return 0
 
 
