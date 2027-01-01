@@ -497,7 +497,7 @@ prefix_smoothed_output="$prefix_smoothed"
 
 
 fmt="%C\n%Us user %Ss system %P cpu %es total %MKb max memory"
-timer=$(which time)
+timer=$(type -P time)
 
 
 # Directories
